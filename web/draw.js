@@ -1,6 +1,25 @@
 // 把贴图铺到弯曲的身体上。cfg 来自 art.json（像素坐标），s 是像素→pt 的比例
 const lerp = (a, b, t) => a + (b - a) * t;
 
+// 每行顶点都在首尾连成的直线上。一起计算角色、影子、玩具和 Z 的边界。
+// 向上按 64 点扩展，回缩时多留半格，避免在边界附近反复重建 WebGL 缓冲。
+export function canvasBox(width, height, minHeight, previousHeight, meshes) {
+  let left = width, right = 0, top = height;
+  for (const rows of meshes) for (const row of rows) {
+    const a = row[0], b = row[row.length - 1];
+    left = Math.min(left, a[0], b[0]);
+    right = Math.max(right, a[0], b[0]);
+    top = Math.min(top, a[1], b[1]);
+  }
+  const x = Math.max(0, Math.floor(left / 64) * 64);
+  const end = Math.min(width, Math.ceil(right / 64) * 64);
+  const need = Math.max(64, height - top + 4);
+  let h = need <= minHeight ? minHeight : Math.ceil(need / 64) * 64;
+  if (!minHeight && previousHeight > h && previousHeight - need < 96) h = previousHeight;
+  h = Math.min(height, h);
+  return [x, height - h, Math.max(64, end - x), h];
+}
+
 // 身体的走向：t=0 腋下，t=1 脚底 → [x, y, 法线x, 法线y]
 function spine(b) {
   const L = b.size, wob = (x, y, tx, ty, t) => { const j = b.jelly * Math.sin(Math.PI * t) * Math.sin(b.jt * 26 - t * 5); return [x + j * ty, y - j * tx, ty, -tx]; };

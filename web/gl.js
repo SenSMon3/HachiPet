@@ -28,21 +28,29 @@ export class GL {
 
   texture(src) {
     const g = this.g, t = g.createTexture();
-    g.bindTexture(g.TEXTURE_2D, t);
-    g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
-    g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, src);
-    g.generateMipmap(g.TEXTURE_2D);
-    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
-    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
-    g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
-    return t;
+    if (!t) throw new Error('无法创建 WebGL 贴图');
+    try {
+      g.bindTexture(g.TEXTURE_2D, t);
+      g.pixelStorei(g.UNPACK_PREMULTIPLY_ALPHA_WEBGL, true);
+      g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, src);
+      g.generateMipmap(g.TEXTURE_2D);
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_MIN_FILTER, g.LINEAR_MIPMAP_LINEAR);
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_S, g.CLAMP_TO_EDGE);
+      g.texParameteri(g.TEXTURE_2D, g.TEXTURE_WRAP_T, g.CLAMP_TO_EDGE);
+      return t;
+    } catch (error) {
+      g.deleteTexture(t);
+      throw error;
+    }
   }
 
   // 画布只盖住需要的那一块：坐着时是小框，省电
   begin(x, y, w, h, dpr) {
     const g = this.g, W = Math.round(w * dpr), H = Math.round(h * dpr);
-    if (this.c.width !== W || this.c.height !== H) {
-      this.c.width = W; this.c.height = H;
+    if (this.c.width !== W) this.c.width = W;
+    if (this.c.height !== H) this.c.height = H;
+    if (this.cssW !== w || this.cssH !== h) {
+      this.cssW = w; this.cssH = h;
       this.c.style.width = w + 'px'; this.c.style.height = h + 'px';
     }
     this.c.style.transform = `translate(${x}px,${y}px)`;

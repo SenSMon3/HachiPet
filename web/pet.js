@@ -4,8 +4,8 @@ import { Brain, METER, GROWS, clock } from './brain.js';
 import { Toy } from './toy.js';
 import { sound } from './sound.js';
 import { ui } from './ui.js';
-import { noodleMesh, sitRows, shadowRows, shadowCanvas, zCanvas, zRows } from './draw.js';
-import { SKINS, loadSkin, dropSkin } from './skins.js';
+import { canvasBox, noodleMesh, sitRows, shadowRows, shadowCanvas, zCanvas, zRows } from './draw.js';
+import { SKINS, loadSkin, skinSwitcher } from './skins.js';
 
 const host = window.webkit?.messageHandlers?.pet ?? window.chrome?.webview;     // macOS / Windows 外壳，见 BRIDGE.md
 const post = m => host?.postMessage(m);
@@ -102,14 +102,16 @@ function look() {
   if (body.mode === 'free') return 'noodle_free';
   return ratio() > 2 ? 'noodle_panic' : 'noodle_held';
 }
-const boxOf = (...m) => { let a = 1e9, b = -1e9; for (const g of m) for (const r of g) for (const p of [r[0], r[r.length - 1]]) { a = Math.min(a, p[0]); b = Math.max(b, p[0]); } return [Math.max(0, Math.floor(a / 64) * 64), Math.min(W, Math.ceil(b / 64) * 64)]; };
+let drawHeight = 0;
 function draw() {
   const l = look(), c = l === 'sit_sleep' ? cfg.sleep : cfg.sit, dolls = toy.on && brain.hug <= 0 ? [toy.rows()] : [];
   const sit = body.mode === 'sit', wide = sit ? c.bodyW * sS * 1.05 : cfg.noodle.bodyW * sN * 2;
   const mesh = sit ? [sitRows(body, c, sS, time)] : noodleMesh(body, l === 'hang' ? cfg.hang : l === 'noodle_reach' ? cfg.reach : cfg.noodle, sN, cfg.fur), sh = shadowRows(body, wide);
   const zs = l === 'sit_sleep' ? zRows(body.F.x + cfg.sit.bodyW * sS * .3, body.F.y - (cfg.sleep.foot - cfg.sleep.top) * sS + 2, time) : [];
-  const [x0, x1] = boxOf(sh, ...mesh, ...dolls, ...zs.map(z => z[0])), tall = sit && !dolls.length ? Math.min(H, Math.ceil(cfg.sit.h * sS * 1.6)) : H;   // 画布只盖住用得到的地方，省电
-  gl.begin(x0, H - tall, Math.max(64, x1 - x0), tall, devicePixelRatio || 1);
+  const sitHeight = sit && !dolls.length ? Math.ceil(cfg.sit.h * sS * 1.6) : 0;
+  const box = canvasBox(W, H, sitHeight, drawHeight, [sh, ...mesh, ...dolls, ...zs.map(z => z[0])]);
+  drawHeight = box[3];
+  gl.begin(...box, devicePixelRatio || 1);
   gl.mesh(shadow, sh); for (const m of mesh) gl.mesh(cfg.tex[l], m); for (const d of dolls) gl.mesh(cfg.tex.toy_fish, d); for (const [q, a] of zs) gl.mesh(zed, q, a);
 }
 let lastCrew = '', crewT = 0;
@@ -144,11 +146,9 @@ function tick(now) {
 addEventListener('visibilitychange', () => { if (!document.hidden) { prev = performance.now(); wake(); } });
 function wake() { if (manual || raf || document.hidden) return; clearTimeout(timer); raf = requestAnimationFrame(tick); }
 raf = requestAnimationFrame(tick);
-let swap = 0;
-async function skin(v) {
-  const n = ++swap, c = await loadSkin(gl, v); if (n !== swap) return dropSkin(gl, c);       // 连点两下只认最后一次
-  const old = cfg; cfg = c; store.set('skin', c.skin); build(); state(); wake(); dropSkin(gl, old);
-}
+const skin = skinSwitcher(gl, cfg, next => {
+  cfg = next; store.set('skin', cfg.skin); build(); state(); wake();
+}, () => { ui.bubble('换装失败', '请稍后再试', 3); wake(); });
 
 window.PET = {
   get body() { return body; }, get toyNow() { return toy; }, get cfg() { return cfg; }, brain, sound,
@@ -164,7 +164,7 @@ window.PET = {
   agents(l) { brain.agents(l, Date.now() / 1000); }, pointer(x, y) { mouse = { x, y }; if (toy.on || (body.grow && see)) wake(); },
   setSize(v) { size = v; store.set('size', v); build(); state(); wake(); }, home() { if (body.mode === 'sit') { body.F.x = body.wall(W); body.F.y = H - 6; } wake(); }, skin,
   toy(v) { if (v) { sound.init(); toy.show(mouse.x < 0 ? W / 2 : mouse.x, mouse.y < 0 ? H / 2 : mouse.y); brain.rest = 0; } else toy.on = false; state(); wake(); },
-  mute(v) { sound.on = !v; store.set('muted', v); state(); }, 
+  mute(v) { sound.on = !v; if (!v) sound.init(); store.set('muted', v); state(); },
   grow(v) { if (GROWS.includes(v)) { brain.grow = v; brain.fold = null; store.set('grow', v); state(); wake(); } }, follow(v) { this.grow(v ? 'little' : 'none'); },
   user(still, watching) { const was = brain.away; brain.user(still, watching); if (was !== brain.away) wake(); },       // 键鼠静了几秒；在放视频 / 演示吗
   demo() { brain.demo(); wake(); },
