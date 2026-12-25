@@ -42,7 +42,12 @@ win\build\app\HachiPet.exe
 node tools/test_body.mjs
 node tools/test_grow.mjs
 node tools/test_brain.mjs
+node tools/test_draw.mjs
+node tools/test_skins.mjs
+node tools/test_sound.mjs
 ```
+
+画布测试使用两套皮肤的真实尺寸和 324 帧网格，覆盖三种大小、三种分辨率、屏幕边缘和倒挂。以 1920 × 1080、默认大小和「一点点」模式为例，工作 45 秒、600 秒对应的姿态稳定后，画布高度分别为 320、384 个 CSS 像素，原先均为 1080。这里衡量绘图区域，实际资源占用还取决于设备和窗口合成。换肤和静音测试模拟图片、WebGL 和 Web Audio 接口。
 
 Mac 解析器测试在 build 里创建合成日志。图形自测使用独立测试应用、透明窗口和一次性网页存储，自动静音，只向自身窗口发送模拟事件并截取自身画面。测试包括两套皮肤下拖收起、切换和语音解码。
 
@@ -60,7 +65,7 @@ win\build.cmd --test
 start "" /wait win\build\test\HachiPet.exe --selftest win\shots
 ```
 
-Windows 自测的网格只检查采样点命中了哪扇窗口。自测目录里的 `routing.log` 仅在检测到拦截或恢复异常时记录处理动作和窗口层，不保存光标坐标。分享前请检查 `selftest.txt` 中可能包含的进程名和窗口类名。
+Windows 自测的网格只检查采样点命中了哪扇窗口。`selftest.txt` 中的 `workAreaHost` 标记符合条件的 WebView2 顶层窗口。检查 `grid` 行的 `blocked` 是否为 0，尤其要覆盖后方应用遮住部分桌面的情况。托盘测试直接调用菜单处理器，不移动鼠标。自测目录里的 `routing.log` 仅在检测到拦截或恢复异常时记录处理动作和窗口层，不保存光标坐标。分享前请检查 `selftest.txt` 中可能包含的进程名和窗口类名。
 
 Windows 手动验收可在新的命令提示符先执行 `set HACHIPET_TEST_MODE=1`，再从同一窗口打开普通版。它会使用全新空会话目录和独立 WebView2 配置，程序目录需要可写。请先确认没有其他同版实例占用单实例锁。
 
