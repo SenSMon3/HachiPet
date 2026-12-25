@@ -74,6 +74,8 @@ namespace HachiPet
         private MouseWindow mouse;
         private double scale;
         private bool ready, wantPointer, scanning, sendingPointer, closing;
+        private bool arrangeQueued, forceArrange;
+        private bool checkDelayedHost;
         private Point? lastPointer;
         private int exitCode;
 
@@ -358,11 +360,28 @@ namespace HachiPet
                 RoutingLog("style-failed", block.Layer);
         }
 
-        private void CheckBrowserAfterLayout()
+        // A foreground app can cover every watchdog sample while the browser
+        // still intercepts exposed desktop edges. Inspect only our browser's
+        // visible work-area host, never other apps, small popups or child HWNDs.
+        private void PrepareBrowserHost()
         {
             if (closing || !Visible || web == null) return;
-            Blockage block = FindBlockage();
-            if (block != null && block.Layer == "browser") RepairBrowser(block);
+            uint pid = BrowserPid;
+            Rectangle area = Bounds;
+            int margin = BrowserMargin;
+            Desktop.VisitBrowserWindows(pid, delegate(IntPtr window, string name)
+            {
+                int style;
+                if (Desktop.BrowserInputRoot(window, pid, area, margin) == window &&
+                    Desktop.TryReadStyle(window, out style) && (style & Desktop.Transparent) == 0)
+                    RepairBrowser(new Blockage(window, "browser", pid));
+            });
+        }
+
+        private void CheckBrowserAfterLayout()
+        {
+            PrepareBrowserHost();
+            checkDelayedHost = true;
         }
 
         // No implementation or calls are emitted in the normal build.
@@ -378,6 +397,13 @@ namespace HachiPet
         private void CheckRouting()
         {
             if (closing || !Visible) return;
+            // The WebView2 input host can be created just after navigation.
+            // Repeat once rather than enumerating windows on every timer tick.
+            if (checkDelayedHost)
+            {
+                checkDelayedHost = false;
+                PrepareBrowserHost();
+            }
             Blockage block = FindBlockage();
             if (block == null)
             {
@@ -435,11 +461,15 @@ namespace HachiPet
             repairAttempted = true;
         }
 
-        private void Arrange()
+        private void Arrange(bool force = true)
         {
             if (closing || mouse == null) return;
+            Rectangle area = Desktop.WorkArea();
+            // Unrelated WM_SETTINGCHANGE broadcasts must not release a drag or
+            // reset the routing guard's record of a blocked click.
+            if (!force && Bounds == area && scale == Desktop.GetDpiForWindow(Handle) / 96.0) return;
             previousBlock = null;
-            Bounds = Desktop.WorkArea();
+            Bounds = area;
             scale = Desktop.GetDpiForWindow(Handle) / 96.0;
             controller.RasterizationScale = scale;
             // pet.js plants the feet six CSS pixels above the viewport bottom.
@@ -455,12 +485,27 @@ namespace HachiPet
             CheckBrowserAfterLayout();
         }
 
+        private void QueueArrange(bool force)
+        {
+            if (closing || mouse == null) return;
+            // Keep a DPI/display change even when ordinary settings follow it.
+            forceArrange |= force;
+            if (arrangeQueued) return;
+            arrangeQueued = true;
+            BeginInvoke((Action)delegate
+            {
+                bool required = forceArrange;
+                forceArrange = arrangeQueued = false;
+                Arrange(required);
+            });
+        }
+
         protected override void WndProc(ref Message m)
         {
             base.WndProc(ref m);
             // WM_DPICHANGED, WM_DISPLAYCHANGE, WM_SETTINGCHANGE (including the taskbar).
-            if ((m.Msg == 0x02E0 || m.Msg == 0x7E || m.Msg == 0x1A) && mouse != null && !closing)
-                BeginInvoke((Action)Arrange);
+            if (m.Msg == 0x02E0 || m.Msg == 0x7E) QueueArrange(true);
+            else if (m.Msg == 0x1A) QueueArrange(false);
         }
 
         private void Receive(object sender, CoreWebView2WebMessageReceivedEventArgs e)
@@ -571,6 +616,18 @@ namespace HachiPet
             finally { sendingPointer = false; }
         }
 
+        private string VisibilityAction { get { return Visible ? "躲起来" : "出来"; } }
+
+        private void UpdateTrayText()
+        {
+            tray.Text = Text + " · 左键" + VisibilityAction + "，右键菜单";
+        }
+
+        private void TrayMouseClick(object sender, MouseEventArgs e)
+        {
+            if (!closing && e.Button == MouseButtons.Left) ToggleVisibility();
+        }
+
         private void ToggleVisibility()
         {
             mouse.CancelDrag();
@@ -588,13 +645,14 @@ namespace HachiPet
                 mouse.Present(true);
                 routingGuard.Start();
             }
+            UpdateTrayText();
             RefreshPointer();
         }
 
-        private void BuildMenu()
+        private void BuildCommands()
         {
-            var toy = Command("拿出逗猫棒", () => state.toy ? "PET.toy(false)" : "PET.toy(true)");
-            Command("快进看她变长", () => "PET.demo()");
+            var toy = Command("拿出逗猫棒", () => state.toy ? "PET.toy(false)" : "PET.toy(true)", () => !state.toy);
+            Command("快进看她变长", () => "PET.demo()", () => true);
             menu.Items.Add(new ToolStripSeparator());
             var observe = new ToolStripMenuItem("本次观察 Agent…");
             observe.Click += delegate { ToggleObservation(); };
@@ -611,11 +669,12 @@ namespace HachiPet
             var medium = Command("刚好", () => "PET.setSize(1)");
             var large = Command("大只", () => "PET.setSize(1.4)");
             menu.Items.Add(new ToolStripSeparator());
-            Command("叫她回来", () => "PET.home()");
-            menu.Items.Add("躲起来 / 出来", null, delegate { ToggleVisibility(); });
+            Command("叫她回来", () => "PET.home()", () => true);
+            var visibility = menu.Items.Add(VisibilityAction, null, delegate { ToggleVisibility(); });
             menu.Items.Add("退出", null, delegate { Close(); });
             menu.Opening += delegate
             {
+                visibility.Text = VisibilityAction;
                 toy.Text = state.toy ? "收起逗猫棒" : "拿出逗猫棒";
                 observe.Checked = watch != null;
                 observe.Text = watch == null ? "本次观察 Agent…" : "停止观察 Agent";
@@ -629,7 +688,13 @@ namespace HachiPet
                 medium.Checked = state.size == 1 || state.size == 0;
                 large.Checked = state.size == 1.4;
             };
-            tray.Text = Text;
+        }
+
+        private void BuildMenu()
+        {
+            BuildCommands();
+            UpdateTrayText();
+            tray.MouseClick += TrayMouseClick;
             tray.ContextMenuStrip = menu;
             using (var image = Image.FromFile(Path.Combine(webRoot, "art", "anime", "sit.png")))
             using (var bitmap = new Bitmap(32, 32))
@@ -646,10 +711,15 @@ namespace HachiPet
             tray.Visible = true;
         }
 
-        private ToolStripMenuItem Command(string name, Func<string> call)
+        private ToolStripMenuItem Command(string name, Func<string> call, Func<bool> reveal = null)
         {
             var item = new ToolStripMenuItem(name);
-            item.Click += async delegate { await web.ExecuteScriptAsync(call()); };
+            item.Click += async delegate
+            {
+                if (closing) return;
+                if (!Visible && reveal != null && reveal()) ToggleVisibility();
+                await web.ExecuteScriptAsync(call());
+            };
             menu.Items.Add(item);
             return item;
         }

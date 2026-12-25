@@ -223,7 +223,8 @@ namespace HachiPet
                 int style;
                 string transparent = Desktop.TryReadStyle(hwnd, out style)
                     ? ((style & Desktop.Transparent) != 0).ToString() : "unavailable";
-                details.AppendFormat(" [{0} {1} WS_EX_TRANSPARENT={2}]", name, size, transparent);
+                bool eligible = Desktop.BrowserInputRoot(hwnd, browserPid, Bounds, BrowserMargin) == hwnd;
+                details.AppendFormat(" [{0} {1} workAreaHost={2} WS_EX_TRANSPARENT={3}]", name, size, eligible, transparent);
             });
             Log(phase + " browser: Chrome_* count=" + (enumerated ? count.ToString() : "unavailable") + details);
         }
@@ -253,7 +254,15 @@ namespace HachiPet
                     var screen = PointToScreen(new Point((2 * column + 1) * Width / 26, (2 * row + 1) * Height / 18));
                     if (mouse.Accepts(screen)) continue;
                     blank++;
-                    string layer = BlockingLayer(screen, browserPid);
+                    IntPtr hit = Desktop.WindowFromPoint(screen);
+                    string layer = BlockingLayer(screen, browserPid, hit);
+                    if (layer == "browser" && browser == 0)
+                    {
+                        IntPtr root = Desktop.GetAncestor(hit, 2);
+                        Log("First blocked browser root, workAreaHost=" +
+                            (Desktop.BrowserInputRoot(hit, browserPid, Bounds, BrowserMargin) == root));
+                        LogHit(root);
+                    }
                     if (layer != null) blocked++;
                     if (layer == "browser") browser++;
                 }
@@ -276,11 +285,41 @@ namespace HachiPet
             CheckRoutingGrid("丢失捕获");
         }
 
+        private Task DrainLayoutQueue()
+        {
+            var done = new TaskCompletionSource<bool>();
+            BeginInvoke((Action)delegate { done.SetResult(true); });
+            return done.Task;
+        }
+
+        private async Task CheckLayoutRequests()
+        {
+            // The page is paused, so only a native layout can change the region.
+            int changes = 0;
+            EventHandler count = delegate { changes++; };
+            mouse.RegionChanged += count;
+            try
+            {
+                QueueArrange(false);
+                QueueArrange(false);
+                await DrainLayoutQueue();
+                Check("普通设置未改变工作区时保留命中区", changes == 0);
+                changes = 0;
+                QueueArrange(false);
+                QueueArrange(true);
+                QueueArrange(false);
+                await DrainLayoutQueue();
+                Check("合并布局请求并保留强制刷新", changes == 1);
+            }
+            finally { mouse.RegionChanged -= count; }
+        }
+
         private async Task CheckEmptyHits()
         {
             // Pause the isolated page so a breathing animation cannot replace a synthetic frame.
             await web.ExecuteScriptAsync("PET.manual(true)");
             await Task.Delay(200);
+            await CheckLayoutRequests();
             var normal = mouse.LastHits;
             Point head = PointToScreen(Pixels(await Number("PET.body.F.x"), await Number("PET.body.floor-65")));
             IntPtr foreground = Desktop.GetForegroundWindow();
@@ -526,6 +565,37 @@ namespace HachiPet
             await Shot("11_睡觉");
         }
 
+        private async Task CheckTrayCommands()
+        {
+            // Only invoke our own handlers. Never add a real tray icon or move the cursor.
+            await web.ExecuteScriptAsync("PET.manual(true)");
+            BuildCommands();
+            var commands = menu.Items.OfType<ToolStripMenuItem>();
+            var home = commands.Single(item => item.Text == "叫她回来");
+            var toy = commands.Single(item => item.Text == "拿出逗猫棒");
+            var demo = commands.Single(item => item.Text == "快进看她变长");
+            var left = new MouseEventArgs(MouseButtons.Left, 1, 0, 0, 0);
+            TrayMouseClick(tray, new MouseEventArgs(MouseButtons.Right, 1, 0, 0, 0));
+            Check("右键不切换显隐", Visible);
+            TrayMouseClick(tray, left);
+            Check("托盘左键隐藏并暂停鼠标层", !Visible && !mouse.Visible && !controller.IsVisible &&
+                !routingGuard.Enabled && tray.Text.Contains("左键出来"));
+            TrayMouseClick(tray, left);
+            Check("托盘左键恢复显示与穿透保护", Visible && mouse.Visible && controller.IsVisible &&
+                routingGuard.Enabled && tray.Text.Contains("左键躲起来"));
+            ToggleVisibility();
+            home.PerformClick();
+            Check("叫她回来时恢复显示", Visible && controller.IsVisible && routingGuard.Enabled);
+            ToggleVisibility();
+            toy.PerformClick();
+            Check("拿出逗猫棒时恢复显示", Visible && await WaitFor("PET.toyNow.on", hostReady: () => state.toy));
+            ToggleVisibility();
+            toy.PerformClick();
+            Check("收起逗猫棒时仍可隐藏", !Visible && await WaitFor("!PET.toyNow.on", hostReady: () => !state.toy));
+            demo.PerformClick();
+            Check("快进时恢复显示", Visible && await WaitFor("PET.brain.demoT >= 0"));
+        }
+
         private void CheckSessionPaths()
         {
             string app = AppDomain.CurrentDomain.BaseDirectory;
@@ -587,6 +657,7 @@ namespace HachiPet
                 await ExerciseMouse();
                 await ExerciseBridge();
                 await CheckRoutingRepair();
+                await CheckTrayCommands();
                 Log(exitCode == 0 ? "PASS all" : "FAIL see above");
                 Close();
             }

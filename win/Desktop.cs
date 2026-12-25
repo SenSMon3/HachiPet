@@ -93,7 +93,7 @@ namespace HachiPet
             return role == "Chrome_WidgetWin_1" || role == "Chrome_WidgetWin_0" ? root : IntPtr.Zero;
         }
 
-        // Called only after the same root intercepted separated blank points.
+        // Layout checks and the routing guard share the same strict filter.
         // Revalidate before the write in case WebView2 replaced its input window.
         internal static bool TryMakeWebViewClickThrough(IntPtr window, uint browserPid, Rectangle area, int margin)
         {
@@ -123,8 +123,6 @@ namespace HachiPet
                 throw new Win32Exception();
         }
 
-#if SELFTEST
-        // Keep the diagnostic sweep broad so new or unexpected WebView windows fail the grid.
         private delegate bool EnumWindowsProc(IntPtr hwnd, IntPtr lParam);
         [DllImport("user32.dll")] private static extern bool EnumWindows(EnumWindowsProc callback, IntPtr lParam);
 
@@ -134,6 +132,8 @@ namespace HachiPet
             return hwnd != IntPtr.Zero && GetWindowThreadProcessId(hwnd, out owner) != 0 && owner == pid;
         }
 
+#if SELFTEST
+        // Keep the diagnostic sweep broad so new or unexpected WebView windows fail the grid.
         internal static bool IsBrowserWindow(IntPtr hit, uint browserPid)
         {
             if (browserPid == 0 || hit == IntPtr.Zero) return false;
@@ -142,6 +142,7 @@ namespace HachiPet
             IntPtr root = GetAncestor(hit, Root);
             return root != hit && OwnedBy(root, browserPid);
         }
+#endif
 
         internal static bool VisitBrowserWindows(uint browserPid, Action<IntPtr, string> visit)
         {
@@ -156,7 +157,6 @@ namespace HachiPet
                 return true;
             }, IntPtr.Zero);
         }
-#endif
     }
 
     // Only the initial vtable entries used here, in dcomp.h order. The WebView
